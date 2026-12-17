@@ -21,6 +21,7 @@ dist/
 
 # Logs and local output
 __log/
+/__temp/
 *.log
 
 # Node / web build output

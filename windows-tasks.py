@@ -14,12 +14,14 @@ Buttons
   then restarts Explorer.
 - "Uninstall ALL pip Packages": Uninstalls every package shown by `pip list`
   for the currently-running Python interpreter.
+- "Remove Empty Directories": Previews empty descendants of a chosen folder,
+  then removes only the confirmed preview using non-recursive directory removal.
 
 Requires
 - customtkinter
 
 Run
-- python windows_tasks_cure_interactive.py
+- python windows-tasks.py
 ===============================================================================
 """
 
@@ -32,8 +34,16 @@ import ctypes
 import subprocess
 import threading
 from dataclasses import dataclass
+from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
+
+from empty_directories import (
+  EmptyDirectoryPreview,
+  EmptyDirectoryRemoval,
+  remove_empty_directories,
+  scan_empty_directories,
+)
 
 
 # =============================================================================
@@ -355,7 +365,7 @@ class WindowsTasksApp(ctk.CTk):
     )
 
     self.title(APP_TITLE)
-    self.geometry("820x520")
+    self.geometry("820x620")
     self.minsize(780, 480)
 
     ctk.set_appearance_mode("System")
@@ -363,7 +373,7 @@ class WindowsTasksApp(ctk.CTk):
 
     # Layout
     self.grid_columnconfigure(0, weight=1)
-    self.grid_rowconfigure(2, weight=1)
+    self.grid_rowconfigure(3, weight=1)
 
     header = ctk.CTkLabel(
       self,
@@ -398,12 +408,40 @@ class WindowsTasksApp(ctk.CTk):
     )
     self.uninstall_all_pip_btn.grid(row=1, column=0, sticky="we", padx=12, pady=(0, 12))
 
+    self.empty_directory_root = ""
+    self.empty_directory_preview: EmptyDirectoryPreview | None = None
+
+    folder_frame = ctk.CTkFrame(self.btn_frame, fg_color="transparent")
+    folder_frame.grid(row=2, column=0, sticky="we", padx=12, pady=(0, 8))
+    folder_frame.grid_columnconfigure(1, weight=1)
+    self.choose_folder_btn = ctk.CTkButton(
+      folder_frame, text="Choose Folder", width=130,
+      command=self.on_choose_empty_directory_root,
+    )
+    self.choose_folder_btn.grid(row=0, column=0, padx=(0, 10))
+    self.folder_label = ctk.CTkLabel(
+      folder_frame, text="No folder selected", anchor="w",
+    )
+    self.folder_label.grid(row=0, column=1, sticky="we")
+
+    self.preview_empty_btn = ctk.CTkButton(
+      self.btn_frame, text="Preview Empty Directories",
+      command=self.on_preview_empty_directories,
+    )
+    self.preview_empty_btn.grid(row=3, column=0, sticky="we", padx=12, pady=(0, 8))
+    self.remove_empty_btn = ctk.CTkButton(
+      self.btn_frame, text="Remove Previewed Directories", state="disabled",
+      command=self.on_remove_empty_directories,
+    )
+    self.remove_empty_btn.grid(row=4, column=0, sticky="we", padx=12, pady=(0, 12))
+
     # Output log
     self.log_box = ctk.CTkTextbox(self, wrap="word")
     self.log_box.grid(row=3, column=0, sticky="nsew", padx=18, pady=(0, 18))
     self.log_box.configure(state="disabled")
 
     self._apply_platform_state()
+    self._set_empty_directory_controls(False)
 
     self.append_log("[🧩 App] Ready.\n")
 
@@ -440,6 +478,91 @@ class WindowsTasksApp(ctk.CTk):
 
     t = threading.Thread(target=_worker, daemon=True)
     t.start()
+
+  def _set_empty_directory_controls(self, busy: bool) -> None:
+    self.choose_folder_btn.configure(state="disabled" if busy else "normal")
+    self.preview_empty_btn.configure(
+      state="disabled" if busy or not self.empty_directory_root else "normal"
+    )
+    can_remove = (
+      not busy and self.empty_directory_preview is not None
+      and 0 < len(self.empty_directory_preview.paths) <= 1000
+    )
+    self.remove_empty_btn.configure(state="normal" if can_remove else "disabled")
+
+  def on_choose_empty_directory_root(self) -> None:
+    path = filedialog.askdirectory(parent=self, title="Choose a folder to scan")
+    if not path:
+      return
+    self.empty_directory_root = path
+    self.empty_directory_preview = None
+    self.folder_label.configure(text=path)
+    self.append_log(f"[Folder] Selected: {path}\n")
+    self._set_empty_directory_controls(False)
+
+  def on_preview_empty_directories(self) -> None:
+    if not self.empty_directory_root:
+      return
+    self.empty_directory_preview = None
+    self._set_empty_directory_controls(True)
+    self.append_log(f"[Scan] Looking for empty directories under {self.empty_directory_root}\n")
+
+    def worker() -> None:
+      try:
+        preview = scan_empty_directories(self.empty_directory_root)
+        self.after(0, lambda: self._finish_empty_directory_preview(preview))
+      except Exception as error:
+        self.after(0, lambda error=error: self._finish_empty_directory_error(error))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+  def _finish_empty_directory_preview(self, preview: EmptyDirectoryPreview) -> None:
+    self.empty_directory_preview = preview
+    self.append_log(f"[Scan] {len(preview.paths)} removable empty directories; "
+                    f"{len(preview.skipped)} skipped boundaries.\n")
+    if len(preview.paths) > 1000:
+      self.append_log("[Scan] Choose a narrower folder to preview at most 1000 paths.\n")
+    else:
+      for path in preview.paths:
+        self.append_log(f"  {path}\n")
+    self._set_empty_directory_controls(False)
+
+  def _finish_empty_directory_error(self, error: Exception) -> None:
+    self.empty_directory_preview = None
+    self.append_log(f"[Error] Empty directory task: {error}\n")
+    self._set_empty_directory_controls(False)
+
+  def on_remove_empty_directories(self) -> None:
+    preview = self.empty_directory_preview
+    if preview is None or not 0 < len(preview.paths) <= 1000:
+      return
+    if not messagebox.askyesno(
+      "Remove empty directories",
+      f"Remove {len(preview.paths)} previewed empty directories beneath:\n"
+      f"{preview.root}\n\nThe selected folder stays in place. Files are never removed.",
+      parent=self,
+    ):
+      return
+
+    self._set_empty_directory_controls(True)
+    self.append_log("[Remove] Rechecking preview before removal...\n")
+
+    def worker() -> None:
+      try:
+        result = remove_empty_directories(preview)
+        self.after(0, lambda: self._finish_empty_directory_removal(result))
+      except Exception as error:
+        self.after(0, lambda error=error: self._finish_empty_directory_error(error))
+
+    threading.Thread(target=worker, daemon=True).start()
+
+  def _finish_empty_directory_removal(self, result: EmptyDirectoryRemoval) -> None:
+    self.empty_directory_preview = None
+    self.append_log(f"[Remove] Removed {len(result.removed)} empty directories; "
+                    f"{len(result.failed)} could not be removed.\n")
+    for path, reason in result.failed:
+      self.append_log(f"  {path}: {reason}\n")
+    self._set_empty_directory_controls(False)
 
   def on_clear_icon_cache(self) -> None:
     if not is_windows():
