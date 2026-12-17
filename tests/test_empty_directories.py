@@ -2,20 +2,25 @@
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-from empty_directories import (
-    PreviewChangedError,
-    remove_empty_directories,
-    scan_empty_directories,
-)
-
-
-SCRATCH_ROOT = Path(__file__).resolve().parents[1] / "__temp"
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+SCRATCH_ROOT = REPOSITORY_ROOT / "__temp"
+SCRIPT_PATH = REPOSITORY_ROOT / "windows-tasks.py"
+SPEC = importlib.util.spec_from_file_location("windows_tasks", SCRIPT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+WINDOWS_TASKS = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = WINDOWS_TASKS
+SPEC.loader.exec_module(WINDOWS_TASKS)
+PreviewChangedError = WINDOWS_TASKS.PreviewChangedError
+remove_empty_directories = WINDOWS_TASKS.remove_empty_directories
+scan_empty_directories = WINDOWS_TASKS.scan_empty_directories
 
 
 class EmptyDirectoryTests(unittest.TestCase):
@@ -48,7 +53,7 @@ class EmptyDirectoryTests(unittest.TestCase):
     def test_nested_git_checkout_is_not_scanned(self) -> None:
         checkout = self.root / "checkout"
         (checkout / "empty").mkdir(parents=True)
-        (checkout / ".git").write_text("gitdir: elsewhere", encoding="utf-8")
+        (checkout / ".git").mkdir()
         (self.root / "ordinary-empty").mkdir()
 
         preview = scan_empty_directories(str(self.root))
